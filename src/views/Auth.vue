@@ -203,7 +203,7 @@ onMounted(async () => {
       await handleSsoRedirect('')
     }
   } catch (e) {
-    console.info('No active SSO session', e)
+    console.info('No active SSO session')
   }
 })
 
@@ -295,7 +295,7 @@ async function handleSendCode() {
     startCooldown()
     ElMessage.success(t('auth.codeSent'))
   } catch (e: any) {
-    console.error('send code error', e)
+    console.error('send code error')
   } finally {
     loading.value = false
   }
@@ -312,7 +312,7 @@ async function handleVerify() {
     const token = loginVO?.token || localStorage.getItem('token') || ''
     await handleSsoRedirect(token)
   } catch (e: any) {
-    console.error('verify code error', e)
+    console.error('verify code error')
   } finally {
     loading.value = false
   }
@@ -343,7 +343,7 @@ async function handleSsoRedirect(token: string) {
       ElMessage.error(translateApiMessage(ssoRes.msg, 'auth.ssoRedirectFailed'))
     }
   } catch (e: any) {
-    console.error('SSO redirect failed:', e.msg)
+    console.error('SSO redirect failed:')
     ElMessage.error(translateApiMessage(e?.msg, 'auth.ssoRedirectFailed'))
   }
 }
@@ -358,7 +358,7 @@ const handlePasswordLogin = async () => {
     const token = loginVO?.token || localStorage.getItem('token') || ''
     await handleSsoRedirect(token)
   } catch (error: any) {
-    console.error('password login error:', error)
+    console.error('password login error:')
   } finally {
     loading.value = false
   }
@@ -375,7 +375,7 @@ const handleGoogleLogin = () => {
       const token = loginVO?.token || localStorage.getItem('token') || ''
       await handleSsoRedirect(token)
     } catch (e: any) {
-      console.error('google login error', e)
+      console.error('google login error')
     }
   }
 
@@ -385,7 +385,7 @@ const handleGoogleLogin = () => {
       const token = loginVO?.token || localStorage.getItem('token') || ''
       await handleSsoRedirect(token)
     } catch (e: any) {
-      console.error('google code login error', e)
+      console.error('google code login error')
     }
   }
 

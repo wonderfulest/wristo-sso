@@ -80,7 +80,6 @@ onMounted(async () => {
   // 获取 URL 查询参数中的 redirect_uri
   redirectUri.value = route.query.redirect_uri as string || ''
   clientId.value = resolveSsoClientId(route.query.client, redirectUri.value)
-  console.log('redirectUri', redirectUri.value)
   if (!redirectUri.value) {
     return
   }
@@ -97,7 +96,7 @@ onMounted(async () => {
       }
     }
   } catch (e) {
-    console.info('No active SSO session', e)
+    console.info('No active SSO session')
   }
 })
 
@@ -123,8 +122,8 @@ const handleLogin = async () => {
     } else {
       ElMessage.error(translateApiMessage(ssoRes.msg, 'auth.loginFailed'))
     }
-  } catch (error: any) {
-    console.error('login error', error)
+  } catch {
+    ElMessage.error(t('auth.loginFailed'))
   }
 }
 </script>

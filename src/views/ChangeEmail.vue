@@ -172,7 +172,7 @@ async function handleSendCode() {
     startCooldown()
     ElMessage.success(t('changeEmail.codeSent'))
   } catch (e: any) {
-    console.error('change-email send code error', e)
+    console.error('change-email send code error')
   } finally {
     loading.value = false
   }
@@ -198,7 +198,7 @@ async function handleChangeEmail() {
       }
     }, 2000)
   } catch (e: any) {
-    console.error('change-email submit error', e)
+    console.error('change-email submit error')
   } finally {
     loading.value = false
   }

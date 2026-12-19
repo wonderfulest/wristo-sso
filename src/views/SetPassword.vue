@@ -221,7 +221,7 @@ async function handleSendCode() {
     startCooldown()
     ElMessage.success(t('changeEmail.codeSent'))
   } catch (e: any) {
-    console.error('send code error', e)
+    console.error('send code error')
   } finally {
     loading.value = false
   }
@@ -249,7 +249,7 @@ async function handleSubmit() {
       }
     }, 2000)
   } catch (e: any) {
-    console.error('reset password error', e)
+    console.error('reset password error')
   } finally {
     loading.value = false
   }
