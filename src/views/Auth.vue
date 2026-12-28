@@ -5,8 +5,8 @@
       <span>{{ clientLabel }}</span>
     </header>
     <section class="auth-card" aria-labelledby="auth-title">
-      <h1 id="auth-title">{{ t('auth.title') }}</h1>
-      <p>{{ t(clientLabel === 'Wristo Store' ? 'auth.storeSubtitle' : 'auth.subtitle') }}</p>
+      <h1 id="auth-title">{{ t(isSignup ? 'auth.signupTitle' : 'auth.title') }}</h1>
+      <p>{{ t(isSignup ? 'auth.signupHint' : clientLabel === 'Wristo Store' ? 'auth.storeSubtitle' : 'auth.subtitle') }}</p>
       <div class="tabs">
         <button type="button" :aria-pressed="loginMode === 'password'" :disabled="loading" @click="switchMode('password')">{{ t('auth.passwordTab') }}</button>
         <button type="button" :aria-pressed="loginMode === 'code'" :disabled="loading" @click="switchMode('code')">{{ t('auth.codeTab') }}</button>
@@ -14,7 +14,7 @@
       <form @submit.prevent="loginMode === 'password' ? handlePasswordLogin() : handleVerify()">
         <div class="field">
           <label for="email">{{ t('auth.email') }}</label>
-          <input id="email" v-model="email" type="email" placeholder="name@example.com" autocomplete="username" required :disabled="loading" @blur="validateField('email')" />
+          <input id="email" v-model="email" type="email" placeholder="name@example.com" autocomplete="username" required :disabled="loading" @input="onEmailInput" @blur="validateField('email')" />
           <div v-if="errors.email" class="input-error" role="alert">{{ errors.email }}</div>
         </div>
         <div v-if="loginMode === 'password'" class="field">
@@ -23,7 +23,7 @@
             <router-link :to="forgotPasswordRoute(route)">{{ t('auth.forgotPassword') }}</router-link>
           </div>
           <div class="inside">
-            <input id="password" v-model="password" :type="passwordVisible ? 'text' : 'password'" :placeholder="t('auth.passwordPrompt')" autocomplete="current-password" required :disabled="loading" />
+            <input id="password" v-model="password" :type="passwordVisible ? 'text' : 'password'" :placeholder="t('auth.passwordPrompt')" autocomplete="current-password" required :disabled="loading" @input="cancelPendingSignIn" />
           <button
             class="password-toggle"
             type="button"
@@ -47,9 +47,10 @@
             <button type="button" :disabled="!canSendCode" @click="handleSendCode">{{ sendCodeLabel }}</button>
           </div>
           <div v-if="errors.code" class="input-error" role="alert">{{ errors.code }}</div>
+          <p v-else-if="codeState === 'code_sent'" class="sent-notice" role="status">{{ t('auth.codeSent') }}</p>
         </div>
         <button class="submit" type="submit" :disabled="loginMode === 'password' ? !canPasswordLogin : !canVerify">
-          {{ t(loading ? 'auth.loggingIn' : 'auth.signInAction') }}
+          {{ t(loading ? 'auth.loggingIn' : isSignup ? 'auth.signupAction' : 'auth.signInAction') }}
         </button>
       </form>
       <div class="divider">{{ t('auth.otherMethods') }}</div>
@@ -78,10 +79,16 @@
 
 <script setup lang="ts">
 import { forgotPasswordRoute } from '@/utils/passwordRecovery'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { isEmailAddress, normalizedEmail } from '@/utils/emailAddress'
+import { useEmailCooldown } from '@/utils/useEmailCooldown'
 import { ElMessage } from 'element-plus'
 import { useRoute } from 'vue-router'
-import { getSsoSession, sendEmailCode, ssoLogin } from '@/api/auth'
+import {
+  appleLogin, getSsoSession, googleLogin, googleOAuthCodeLogin, loginByEmail,
+  sendEmailCode, ssoLogin, verifyEmailCode,
+} from '@/api/auth'
+import type { ApiResponse, LoginVO } from '@/types/api'
 import { useUserStore } from '@/store/user'
 import { translateApiMessage, useI18n } from '@/i18n'
 import { prepareAppleAttempt, appleCredential } from '@/utils/appleSignIn'
@@ -97,14 +104,15 @@ const route = useRoute()
 const userStore = useUserStore()
 const { t } = useI18n()
 
-const loginMode = ref<LoginMode>(readStoredLoginMode())
+const loginMode = ref<LoginMode>(route.query.mode === 'signup' ? 'code' : readStoredLoginMode())
+const isSignup = computed(() => route.query.mode === 'signup' && loginMode.value === 'code')
 const email = ref('')
 const password = ref('')
 const passwordVisible = ref(false)
 const code = ref('')
 const loading = ref(false)
 const codeState = ref<CodeState>('idle')
-const sendCooldown = ref(0)
+const { sendCooldown, startCooldown } = useEmailCooldown()
 
 const redirectUri = ref('')
 const clientId = computed(() => resolveSsoClientId(route.query.client, redirectUri.value))
@@ -115,6 +123,41 @@ const nextPath = computed(() => {
 })
 
 const errors = reactive({ email: '', code: '' })
+
+let attemptId = 0
+let disposed = false
+function cancelPendingSignIn() {
+  attemptId++
+}
+onUnmounted(() => {
+  disposed = true
+  cancelPendingSignIn()
+})
+
+// Manual sign in supersedes the automatic session check and any previous popup.
+function startSignIn() {
+  const id = ++attemptId
+  const previousToken = localStorage.getItem('token')
+  const query = JSON.stringify(route.query)
+  return (expectedToken = previousToken) => !disposed && id === attemptId &&
+    localStorage.getItem('token') === expectedToken && query === JSON.stringify(route.query)
+}
+
+async function signIn(request: () => Promise<ApiResponse<LoginVO>>, current = startSignIn()) {
+  if (!current()) return
+  loading.value = true
+  try {
+    const response = await request()
+    if (!current()) return
+    const token = userStore.saveLoginResult(response.data)
+    if (!token) return void ElMessage.error(t('auth.loginFailed'))
+    await handleSsoRedirect(token, () => current(token))
+  } catch {
+    // API errors are translated by the request client.
+  } finally {
+    loading.value = false
+  }
+}
 
 const appleClientId = (import.meta.env.VITE_WRISTO_APPLE_CLIENT_ID || '').trim()
 const appleRedirectUri = (import.meta.env.VITE_WRISTO_APPLE_REDIRECT_URI || '').trim()
@@ -139,19 +182,22 @@ async function handleAppleLogin() {
   }
   loading.value = true
   appleAttempt.value = null
+  const current = startSignIn()
   try {
     sdk.auth.init({ clientId: appleClientId, redirectURI: appleRedirectUri,
       scope: 'name email', state: attempt.state, nonce: attempt.hashedNonce, usePopup: true })
     const result = await sdk.auth.signIn()
-    const login = await userStore.loginWithApple(appleCredential(result, attempt))
-    await handleSsoRedirect(login?.token || '')
+    if (!current()) return
+    const credential = appleCredential(result, attempt)
+    await signIn(() => appleLogin(credential), current)
   } catch (error: unknown) {
+    if (!current()) return
     const reason = (error as { error?: string } | null)?.error
     if (reason !== 'popup_closed_by_user' && reason !== 'user_cancelled_authorize' && reason !== 'access_denied') {
       ElMessage.error(t('auth.appleFailed'))
     }
   } finally {
-    await refreshAppleAttempt()
+    if (!disposed) await refreshAppleAttempt()
     loading.value = false
   }
 }
@@ -187,27 +233,34 @@ const clientLabel = computed(() => {
 
 onMounted(async () => {
   void refreshAppleAttempt()
-  redirectUri.value = (route.query.redirect_uri as string) || ''
+  redirectUri.value = typeof route.query.redirect_uri === 'string' ? route.query.redirect_uri : ''
   if (!redirectUri.value) {
     return
   }
 
   if (route.query.force_login === '1') {
-    await userStore.logout()
+    loading.value = true
+    try {
+      await userStore.logout()
+    } finally {
+      loading.value = false
+    }
     return
   }
 
+  const current = startSignIn()
   try {
     const session = await getSsoSession()
-    if (session.code === 0 && session.data?.authenticated) {
-      await handleSsoRedirect('')
+    if (current() && session.code === 0 && session.data?.authenticated) {
+      await handleSsoRedirect('', current)
     }
-  } catch (e) {
-    console.info('No active SSO session')
+  } catch {
+    // Manual sign in is still available.
   }
 })
 
 function switchMode(mode: LoginMode) {
+  cancelPendingSignIn()
   passwordVisible.value = false
   loginMode.value = mode
   saveLoginMode(mode)
@@ -238,7 +291,7 @@ function validateField(field: 'email' | 'code') {
       errors.email = t('validation.emailRequired')
       return
     }
-    if (!/^\S+@\S+\.\S+$/.test(email.value)) {
+    if (!isEmailAddress(email.value)) {
       errors.email = t('validation.emailInvalid')
       return
     }
@@ -258,15 +311,15 @@ function validateField(field: 'email' | 'code') {
 }
 
 const canPasswordLogin = computed(() => {
-  return !loading.value && !!email.value.trim() && /^\S+@\S+\.\S+$/.test(email.value) && !!password.value
+  return !loading.value && isEmailAddress(email.value) && !!password.value
 })
 
 const canSendCode = computed(() => {
-  return !loading.value && sendCooldown.value === 0 && !errors.email && !!email.value.trim() && /^\S+@\S+\.\S+$/.test(email.value)
+  return !loading.value && sendCooldown.value === 0 && !errors.email && isEmailAddress(email.value)
 })
 
 const canVerify = computed(() => {
-  return !loading.value && !errors.email && !errors.code && /^\S+@\S+\.\S+$/.test(email.value) && /^\d{6}$/.test(code.value)
+  return !loading.value && !errors.email && !errors.code && isEmailAddress(email.value) && /^\d{6}$/.test(code.value)
 })
 
 const sendCodeLabel = computed(() => {
@@ -276,49 +329,39 @@ const sendCodeLabel = computed(() => {
   return codeState.value === 'code_sent' ? t('auth.resendEmailCode') : t('auth.sendCode')
 })
 
-function startCooldown() {
-  sendCooldown.value = 60
-  const timer = setInterval(() => {
-    sendCooldown.value--
-    if (sendCooldown.value <= 0) clearInterval(timer)
-  }, 1000)
-}
-
 async function handleSendCode() {
   validateField('email')
-  if (errors.email) return
+  if (!canSendCode.value) return
 
+  const current = startSignIn()
+  const sentTo = email.value.trim()
   loading.value = true
   try {
-    await sendEmailCode({ email: email.value.trim() })
+    const response = await sendEmailCode({ email: sentTo })
+    if (!current() || sentTo !== email.value.trim()) return
+    if (response.data !== true) return void ElMessage.error(t('error.requestFailed'))
+    code.value = ''
+    errors.code = ''
     codeState.value = 'code_sent'
     startCooldown()
-    ElMessage.success(t('auth.codeSent'))
-  } catch (e: any) {
-    console.error('send code error')
+  } catch {
+    // API errors are translated by the request client.
   } finally {
     loading.value = false
   }
 }
 
 async function handleVerify() {
+  if (loading.value) return
   validateField('email')
   validateField('code')
   if (errors.email || errors.code) return
 
-  loading.value = true
-  try {
-    const loginVO = await userStore.loginWithEmailCode({ email: email.value.trim(), code: code.value.trim() })
-    const token = loginVO?.token || localStorage.getItem('token') || ''
-    await handleSsoRedirect(token)
-  } catch (e: any) {
-    console.error('verify code error')
-  } finally {
-    loading.value = false
-  }
+  await signIn(() => verifyEmailCode({ email: email.value.trim(), code: code.value.trim() }))
 }
 
-async function handleSsoRedirect(token: string) {
+async function handleSsoRedirect(token: string, current: () => boolean) {
+  if (!current()) return
   let target = redirectUri.value
   if (!target) {
     target = import.meta.env.VITE_WRISTO_DEFAULT_SSO_REDIRECT_URI || ''
@@ -329,7 +372,8 @@ async function handleSsoRedirect(token: string) {
   }
   try {
     const ssoRes = await ssoLogin(clientId.value, target, token || undefined, typeof route.query.code_challenge === 'string' ? route.query.code_challenge : undefined)
-    if (ssoRes.code === 0 && ssoRes.data) {
+    if (!current()) return
+    if (ssoRes.code === 0 && typeof ssoRes.data === 'string' && ssoRes.data.trim()) {
       const callbackUrl = new URL(target, window.location.origin)
       callbackUrl.searchParams.set('code', ssoRes.data)
       if (typeof route.query.state === 'string') {
@@ -342,51 +386,31 @@ async function handleSsoRedirect(token: string) {
     } else {
       ElMessage.error(translateApiMessage(ssoRes.msg, 'auth.ssoRedirectFailed'))
     }
-  } catch (e: any) {
-    console.error('SSO redirect failed:')
-    ElMessage.error(translateApiMessage(e?.msg, 'auth.ssoRedirectFailed'))
+  } catch (error) {
+    if (current() && error instanceof TypeError) ElMessage.error(t('auth.ssoRedirectFailed'))
   }
 }
 
 const handlePasswordLogin = async () => {
+  if (loading.value) return
   validateField('email')
   if (errors.email || !password.value) return
 
-  loading.value = true
-  try {
-    const loginVO = await userStore.loginWithPassword({ email: email.value, password: password.value })
-    const token = loginVO?.token || localStorage.getItem('token') || ''
-    await handleSsoRedirect(token)
-  } catch (error: any) {
-    console.error('password login error:')
-  } finally {
-    loading.value = false
-  }
+  await signIn(() => loginByEmail({ email: email.value.trim(), password: password.value }))
 }
 
 const handleGoogleLogin = () => {
-  if (!googleClientId) {
+  if (!googleClientId || typeof google === 'undefined') {
     ElMessage.error(t('auth.googleNotConfigured'))
     return
   }
-  const onGoogleSuccess = async (credential: string) => {
-    try {
-      const loginVO = await userStore.loginWithGoogle({ credential })
-      const token = loginVO?.token || localStorage.getItem('token') || ''
-      await handleSsoRedirect(token)
-    } catch (e: any) {
-      console.error('google login error')
-    }
+  const current = startSignIn()
+  const onGoogleSuccess = (credential: string) => {
+    if (!loading.value) void signIn(() => googleLogin({ credential }), current)
   }
 
-  const onGoogleCodeSuccess = async (code: string) => {
-    try {
-      const loginVO = await userStore.loginWithGoogleCode(code, googleOAuthRedirectUri)
-      const token = loginVO?.token || localStorage.getItem('token') || ''
-      await handleSsoRedirect(token)
-    } catch (e: any) {
-      console.error('google code login error')
-    }
+  const onGoogleCodeSuccess = (code: string) => {
+    if (!loading.value) void signIn(() => googleOAuthCodeLogin(code, googleOAuthRedirectUri), current)
   }
 
   try {
@@ -399,17 +423,35 @@ const handleGoogleLogin = () => {
       }
     }).requestCode()
   } catch {
-    google.accounts.id.initialize({
-      client_id: googleClientId,
-      callback: (response: any) => {
-        if (response.credential) onGoogleSuccess(response.credential)
-      }
-    })
-    google.accounts.id.prompt()
+    try {
+      google.accounts.id.initialize({
+        client_id: googleClientId,
+        callback: (response: any) => {
+          if (response.credential) onGoogleSuccess(response.credential)
+        }
+      })
+      google.accounts.id.prompt()
+    } catch {
+      if (current()) ElMessage.error(t('auth.loginFailed'))
+    }
   }
 }
 
+function onEmailInput() {
+  cancelPendingSignIn()
+  errors.email = ''
+}
+
+watch(() => normalizedEmail(email.value), () => {
+  // A code belongs to the previous address. Keep the resend cooldown in force.
+  code.value = ''
+  errors.code = ''
+  codeState.value = 'idle'
+})
+
 function onCodeInput() {
+  cancelPendingSignIn()
+  errors.code = ''
   code.value = code.value.replace(/\D/g, '').slice(0, 6)
 }
 </script>
@@ -428,7 +470,7 @@ p{color:#59675e; margin:5px 0 24px}
 button,input{font:inherit}
 button{cursor:pointer}
 .tabs button,.social button{flex:1}
-.tabs button{border:0; background:transparent; border-radius:7px; height:39px; color:#53655b}
+.tabs button{border:0; background:transparent; border-radius:7px; min-height:44px; color:#53655b}
 .tabs [aria-pressed="true"]{background:white; color:#085944; font-weight:650; box-shadow:0 1px 4px #14352921}
 label,.row{display:flex; align-items:center; justify-content:space-between; font-size:14px; font-weight:600; margin-bottom:7px}
 .row label{margin:0}
@@ -449,6 +491,22 @@ input::placeholder{color:#778179}
 .auth-card{padding:0 24px; border:0; margin:36px auto}
 h1{font-size:29px}
 }
+@media(max-width:440px){
+  .brand{flex-direction:column; align-items:flex-start; justify-content:center; gap:2px; padding:0 16px}
+  .brand span{border:0; padding:0; font-size:13px}
+}
+@media(max-width:360px){
+  .auth-card{padding-inline:16px}
+  .tabs button{font-size:14px; line-height:1.3; padding-inline:4px}
+  .auth-card .inside button{padding-inline:8px}
+}
+@media(max-width:540px) and (max-height:640px){
+  .auth-card{margin:18px auto}
+  h1{font-size:25px}
+  p{margin-bottom:16px}
+  .tabs{margin-bottom:16px}
+  .field{margin-bottom:14px}
+}
 
 .auth-page { flex: 1;  color-scheme: light;  text-align: left;  }
 
@@ -467,6 +525,7 @@ button:disabled { cursor: default;  opacity: .72;  }
 button:focus-visible, a:focus-visible { outline: 2px solid #09664e;  outline-offset: 2px;  }
 
 .input-error { color: #a42621;  font-size: 13px;  margin-top: 4px;  }
+.sent-notice { color: #126451; font-size: 13px; margin: 6px 0 0; }
 
 :global(.main-content:has(> .auth-page)) { max-width: none;  padding: 0;  }
 </style>

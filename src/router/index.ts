@@ -31,6 +31,8 @@ const baseRoutes: RouteRecordRaw[] = [
   },
   // Legacy routes redirect to /auth
   { path: '/login', redirect: to => ({ path: '/auth', query: to.query }) },
+  // Verified email codes create accounts. Keep Store's return address and SSO state.
+  { path: '/register', redirect: to => ({ path: '/auth', query: { ...to.query, mode: 'signup' } }) },
   { path: '/forgot-password', component: () => import('@/views/ForgotPassword.vue'), meta: { requiresAuth: false } },
   { path: '/reset-password', component: () => import('@/views/ResetPassword.vue'), meta: { requiresAuth: false } },
 ]

@@ -42,6 +42,10 @@ test('only exact CN callbacks and S256 are accepted', () => {
   }
   assert.throws(() => parseCnLogin({ ...query, code_challenge_method: 'plain' }))
   assert.throws(() => parseCnLogin({ ...query, state: '' }))
+  assert.throws(() => parseCnLogin({ ...query, redirect_uri: '' }), /登录链接已失效/)
+  for (const key of Object.keys(query)) {
+    assert.throws(() => parseCnLogin({ ...query, [key]: [query[key]] }), /登录链接已失效/)
+  }
 })
 test('PKCE matches RFC 7636 test vector', async () => {
   assert.equal(await challenge('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'), 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM')

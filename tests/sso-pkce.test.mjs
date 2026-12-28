@@ -37,25 +37,49 @@ async function pageFunction(page, name, context) {
   assert.ok(node, `Missing ${name}`)
   return vm.runInNewContext(transpile(node.getText(ast)).replaceAll('import.meta.env', '{}') + `\n${name}`, context)
 }
-for (const page of ['Auth', 'Login']) {
-  test(`${page} preserves state, code and next on callback`, async () => {
+async function loginQuery(path, query) {
+  const source = await readFile(new URL('../src/router/index.ts', import.meta.url), 'utf8')
+  const exports = {}
+  vm.runInNewContext(transpile(source), {
+    exports, require: name => {
+      if (name === 'vue-router') return {
+        createRouter: options => ({ ...options, beforeEach() {} }),
+        createWebHistory: () => ({}),
+      }
+      if (name === '@/store/locale') return { SUPPORTED_LOCALES: ['en', 'fr'] }
+      if (name === '@/config/region') return { isChinaSso: false }
+      throw new Error('Unexpected import ' + name)
+    },
+  })
+  const route = exports.default.routes.find(route => route.path === path)
+  const result = route.redirect({ query, params: { lang: 'fr' } })
+  assert.equal(result.path, path.startsWith('/:lang') ? '/fr/auth' : '/auth')
+  assert.deepEqual({ ...result.query }, path.endsWith('/register') ? { ...query, mode: 'signup' } : query)
+  return result.query
+}
+
+for (const path of ['/login', '/:lang(en|fr)/login', '/register', '/:lang(en|fr)/register']) {
+  test(`${path} forwards state, challenge and next through Auth to the client`, async () => {
     const calls = []
     const api = await loadApi(calls)
+    const query = await loginQuery(path, {
+      state, code_challenge: challenge, code_challenge_method: 'S256', client: 'studio',
+      next: '/designs/new-projects', redirect_uri: target,
+    })
     const context = {
       exports: {}, URL, window: { location: { origin: 'https://sso.wristo.io', href: '' } },
-      route: { query: { state, code_challenge: challenge, code_challenge_method: 'S256' } },
-      redirectUri: { value: target }, clientId: { value: 'studio' },
-      nextPath: { value: '/designs/new-projects' }, ...api,
+      route: { query },
+      redirectUri: { value: query.redirect_uri }, clientId: { value: query.client },
+      nextPath: { value: query.next }, ...api,
       ElMessage: { error: msg => { throw new Error(msg) } },
       t: value => value, translateApiMessage: value => value, console,
     }
-    const fn = await pageFunction(page, page === 'Auth' ? 'handleSsoRedirect' : 'redirectWithCode', context)
-    if (page === 'Auth') await fn('test-token')
-    else fn(target, 'authorization-code')
+    const fn = await pageFunction('Auth', 'handleSsoRedirect', context)
+    await fn('test-token', () => true)
     const callback = new URL(context.window.location.href)
     assert.equal(callback.searchParams.get('state'), state)
     assert.equal(callback.searchParams.get('code'), 'authorization-code')
     assert.equal(callback.searchParams.get('next'), '/designs/new-projects')
-    if (page === 'Auth') assert.equal(calls[0][1].codeChallenge, challenge)
+    assert.equal(calls[0][1].codeChallenge, challenge)
   })
 }

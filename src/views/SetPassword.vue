@@ -33,13 +33,13 @@
                 :placeholder="t('auth.codePlaceholder')"
                 autocomplete="one-time-code"
                 required
-                :aria-invalid="!!errors.code"
-                :aria-describedby="errors.code ? 'code-error' : undefined"
-                :disabled="!codeSent || loading"
+                :aria-invalid="!!(errors.code || rejection)"
+                :aria-describedby="errors.code || rejection ? 'code-error' : undefined"
+                :disabled="!active || !codeSent || loading"
                 @input="onCodeInput"
                 @blur="validateField('code')"
               />
-              <div v-if="errors.code" id="code-error" class="input-error" role="alert">{{ errors.code }}</div>
+              <div v-if="errors.code || rejection" id="code-error" class="input-error" role="alert">{{ rejection ? t(rejection) : errors.code }}</div>
             </div>
           </div>
 
@@ -55,7 +55,7 @@
               required
               :aria-invalid="!!errors.password"
               :aria-describedby="errors.password ? 'password-error' : 'password-help'"
-              :disabled="loading"
+              :disabled="!active || loading"
               @blur="validateField('password')"
             />
             <div id="password-help" class="input-help">{{ t('validation.passwordMin') }} {{ t('validation.passwordMax') }}</div>
@@ -74,7 +74,7 @@
               required
               :aria-invalid="!!errors.confirmPassword"
               :aria-describedby="errors.confirmPassword ? 'confirm-password-error' : undefined"
-              :disabled="loading"
+              :disabled="!active || loading"
               @blur="validateField('confirmPassword')"
             />
             <div v-if="errors.confirmPassword" id="confirm-password-error" class="input-error" role="alert">{{ errors.confirmPassword }}</div>
@@ -86,57 +86,49 @@
         </form>
       </div>
 
-      <div v-else class="success-block">
+      <div v-else class="success-block" role="status">
         <div class="success-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="30" height="30" fill="none">
             <path d="M5 12.5l4.2 4.2L19.5 6.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </div>
         <p class="success-text">{{ isSet ? t('setPassword.successSet') : t('setPassword.successChanged') }}</p>
-        <p class="success-hint">{{ t('changeEmail.redirecting') }}</p>
+        <p v-if="redirectUri && active" class="success-hint">{{ t('changeEmail.redirecting') }}</p>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { sendEmailCode, resetPasswordByCode } from '@/api/auth'
 import BrandLogo from '@/components/BrandLogo.vue'
 import { useI18n } from '@/i18n'
 
-const route = useRoute()
+import { changeEmailCodeError, isEmailAddress } from '@/utils/emailAddress'
+import { useEmailCooldown } from '@/utils/useEmailCooldown'
+import { useAccountSession } from '@/utils/useAccountSession'
+
+const isSet = useRoute().query.mode === 'set'
 const { t } = useI18n()
 
-const currentEmail = ref('')
+const { currentEmail, active, token, isCurrent, redirectUri, returnToAccount } = useAccountSession()
 const code = ref('')
 const newPassword = ref('')
 const confirmPassword = ref('')
 const loading = ref(false)
 const codeSent = ref(false)
-const sendCooldown = ref(0)
+const { sendCooldown, startCooldown } = useEmailCooldown()
 const success = ref(false)
-const isSet = ref(false)
-
-const redirectUri = ref('')
+const rejection = ref<ReturnType<typeof changeEmailCodeError>>()
 
 const errors = reactive({ code: '', password: '', confirmPassword: '' })
 
-onMounted(() => {
-  const token = route.query.token as string || ''
-  currentEmail.value = route.query.email as string || ''
-  redirectUri.value = route.query.redirect_uri as string || ''
-  isSet.value = route.query.mode === 'set'
-
-  if (token) {
-    localStorage.setItem('token', token)
-  }
-
-  if (!token && !localStorage.getItem('token')) {
-    ElMessage.error(t('account.loginFirst'))
-  }
+watch([newPassword, confirmPassword], () => {
+  if (errors.password) validateField('password')
+  if (errors.confirmPassword) validateField('confirmPassword')
 })
 
 function validateField(field: 'code' | 'password' | 'confirmPassword') {
@@ -151,7 +143,7 @@ function validateField(field: 'code' | 'password' | 'confirmPassword') {
     }
     errors.code = ''
   } else if (field === 'password') {
-    if (!newPassword.value) {
+    if (!newPassword.value.trim()) {
       errors.password = t('validation.passwordRequired')
       return
     }
@@ -179,14 +171,14 @@ function validateField(field: 'code' | 'password' | 'confirmPassword') {
 }
 
 const canSendCode = computed(() => {
-  return !loading.value && sendCooldown.value === 0 && !!currentEmail.value
+  return active.value && !loading.value && !success.value && sendCooldown.value === 0 && isEmailAddress(currentEmail.value)
 })
 
 const canSubmit = computed(() => {
-  return codeSent.value && !loading.value && /^\d{6}$/.test(code.value) &&
+  return active.value && codeSent.value && !loading.value && !success.value && !rejection.value &&
+    /^\d{6}$/.test(code.value) && !!newPassword.value.trim() &&
     newPassword.value.length >= 6 && newPassword.value.length <= 20 &&
-    confirmPassword.value === newPassword.value &&
-    !errors.code && !errors.password && !errors.confirmPassword
+    confirmPassword.value === newPassword.value
 })
 
 const sendCodeLabel = computed(() => {
@@ -196,38 +188,34 @@ const sendCodeLabel = computed(() => {
   return codeSent.value ? t('auth.resendCode') : t('setPassword.sendVerificationCode')
 })
 
-function startCooldown() {
-  sendCooldown.value = 60
-  const timer = setInterval(() => {
-    sendCooldown.value--
-    if (sendCooldown.value <= 0) clearInterval(timer)
-  }, 1000)
-}
-
 function onCodeInput() {
+  errors.code = ''
+  rejection.value = undefined
   code.value = code.value.replace(/\D/g, '').slice(0, 6)
 }
 
 async function handleSendCode() {
-  if (!currentEmail.value) {
-    ElMessage.error(t('setPassword.emailNotAvailable'))
-    return
-  }
+  if (!isCurrent() || !canSendCode.value) return
 
   loading.value = true
   try {
-    await sendEmailCode({ email: currentEmail.value.trim() })
+    const response = await sendEmailCode({ email: currentEmail.value })
+    if (!isCurrent()) return
+    if (response.data !== true) return void ElMessage.error(t('error.requestFailed'))
+    rejection.value = undefined
+    errors.code = ''
+    code.value = ''
     codeSent.value = true
     startCooldown()
-    ElMessage.success(t('changeEmail.codeSent'))
-  } catch (e: any) {
-    console.error('send code error')
+  } catch {
+    // The API client presents request failures.
   } finally {
     loading.value = false
   }
 }
 
 async function handleSubmit() {
+  if (!isCurrent() || !canSubmit.value) return
   validateField('code')
   validateField('password')
   validateField('confirmPassword')
@@ -235,21 +223,17 @@ async function handleSubmit() {
 
   loading.value = true
   try {
-    await resetPasswordByCode({
-      email: currentEmail.value.trim(),
+    const response = await resetPasswordByCode({
+      email: currentEmail.value,
       code: code.value.trim(),
       newPassword: newPassword.value
-    })
+    }, token)
+    if (!isCurrent()) return
+    if (response.data !== true) return void ElMessage.error(t('error.requestFailed'))
     success.value = true
-    ElMessage.success(isSet.value ? t('setPassword.successSet') : t('setPassword.successChanged'))
-
-    setTimeout(() => {
-      if (redirectUri.value) {
-        window.location.href = redirectUri.value
-      }
-    }, 2000)
-  } catch (e: any) {
-    console.error('reset password error')
+    returnToAccount()
+  } catch (error: unknown) {
+    if (isCurrent()) rejection.value = changeEmailCodeError(error)
   } finally {
     loading.value = false
   }

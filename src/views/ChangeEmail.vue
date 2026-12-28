@@ -21,11 +21,11 @@
             class="form-input"
             autocomplete="email"
             required
-            :disabled="loading"
+            :disabled="!active || loading"
             :placeholder="t('changeEmail.newEmailPlaceholder')"
             @blur="validateField('email')"
           />
-          <div v-if="errors.email" class="input-error">{{ errors.email }}</div>
+          <div v-if="errors.email" class="input-error" role="alert">{{ errors.email }}</div>
 
           <button
             class="send-code-btn"
@@ -35,18 +35,20 @@
           >
             {{ sendCodeLabel }}
           </button>
+          <p v-if="codeSent && !errors.code && !rejection" class="sent-notice" role="status">{{ t('changeEmail.codeSent') }}</p>
 
           <label class="form-label" for="code">{{ t('auth.verificationCode') }}</label>
           <div class="code-row">
             <input
               id="code"
               v-model="code"
+              autocomplete="one-time-code"
               inputmode="numeric"
               maxlength="6"
               class="form-input code-input"
               :placeholder="t('auth.codePlaceholder')"
               required
-              :disabled="!codeSent || loading"
+              :disabled="!active || !codeSent || loading"
               @input="onCodeInput"
               @blur="validateField('code')"
             />
@@ -54,55 +56,53 @@
               {{ loading ? t('changeEmail.saving') : t('changeEmail.confirm') }}
             </button>
           </div>
-          <div v-if="errors.code" class="input-error">{{ errors.code }}</div>
+          <div v-if="errors.code" class="input-error" role="alert">{{ errors.code }}</div>
+          <div v-else-if="rejection" class="input-error" role="alert">{{ t(rejection) }}</div>
         </form>
       </div>
 
       <!-- Step 2: Success -->
-      <div v-else class="success-block">
+      <div v-else class="success-block" role="status">
         <div class="success-icon">&#10003;</div>
         <p class="success-text">{{ t('changeEmail.success') }}</p>
-        <p class="success-hint">{{ t('changeEmail.redirecting') }}</p>
+        <p v-if="redirectUri && active" class="success-hint">{{ t('changeEmail.redirecting') }}</p>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { sendEmailCode, changeEmailByCode } from '@/api/auth'
 import BrandLogo from '@/components/BrandLogo.vue'
 import { useI18n } from '@/i18n'
+import { changeEmailCodeError, isEmailAddress, normalizedEmail } from '@/utils/emailAddress'
+import { useEmailCooldown } from '@/utils/useEmailCooldown'
+import { useAccountSession } from '@/utils/useAccountSession'
 
-const route = useRoute()
 const { t } = useI18n()
 
-const currentEmail = ref('')
+const { currentEmail, active, token, isCurrent, redirectUri, returnToAccount } = useAccountSession()
 const newEmail = ref('')
 const code = ref('')
 const loading = ref(false)
 const codeSent = ref(false)
-const sendCooldown = ref(0)
+const { sendCooldown, startCooldown } = useEmailCooldown()
 const success = ref(false)
 
-const redirectUri = ref('')
-
 const errors = reactive({ email: '', code: '' })
+const rejection = ref<ReturnType<typeof changeEmailCodeError>>()
+const address = computed(() => normalizedEmail(newEmail.value))
+const isCurrentAddress = computed(() => address.value === normalizedEmail(currentEmail.value))
 
-onMounted(() => {
-  const token = route.query.token as string || ''
-  currentEmail.value = route.query.email as string || ''
-  redirectUri.value = route.query.redirect_uri as string || ''
-
-  if (token) {
-    localStorage.setItem('token', token)
-  }
-
-  if (!token && !localStorage.getItem('token')) {
-    ElMessage.error(t('account.loginFirst'))
-  }
+watch(address, () => {
+  // Only a code sent to the new address can confirm the change.
+  codeSent.value = false
+  code.value = ''
+  rejection.value = undefined
+  errors.email = ''
+  errors.code = ''
 })
 
 function validateField(field: 'email' | 'code') {
@@ -111,11 +111,11 @@ function validateField(field: 'email' | 'code') {
       errors.email = t('validation.emailRequired')
       return
     }
-    if (!/^\S+@\S+\.\S+$/.test(newEmail.value)) {
+    if (!isEmailAddress(address.value)) {
       errors.email = t('validation.emailInvalid')
       return
     }
-    if (newEmail.value.trim().toLowerCase() === currentEmail.value.toLowerCase()) {
+    if (isCurrentAddress.value) {
       errors.email = t('validation.emailDifferent')
       return
     }
@@ -135,11 +135,13 @@ function validateField(field: 'email' | 'code') {
 }
 
 const canSendCode = computed(() => {
-  return !loading.value && sendCooldown.value === 0 && !errors.email && !!newEmail.value.trim() && /^\S+@\S+\.\S+$/.test(newEmail.value)
+  return active.value && !loading.value && !success.value && sendCooldown.value === 0 &&
+    !errors.email && !isCurrentAddress.value && isEmailAddress(address.value)
 })
 
 const canSubmit = computed(() => {
-  return codeSent.value && !loading.value && !errors.email && !errors.code && /^\d{6}$/.test(code.value)
+  return active.value && codeSent.value && !loading.value && !success.value && !errors.email &&
+    !errors.code && !rejection.value && /^\d{6}$/.test(code.value)
 })
 
 const sendCodeLabel = computed(() => {
@@ -149,56 +151,52 @@ const sendCodeLabel = computed(() => {
   return codeSent.value ? t('auth.resendCode') : t('auth.sendCode')
 })
 
-function startCooldown() {
-  sendCooldown.value = 60
-  const timer = setInterval(() => {
-    sendCooldown.value--
-    if (sendCooldown.value <= 0) clearInterval(timer)
-  }, 1000)
-}
-
 function onCodeInput() {
+  errors.code = ''
+  rejection.value = undefined
   code.value = code.value.replace(/\D/g, '').slice(0, 6)
 }
 
 async function handleSendCode() {
   validateField('email')
-  if (errors.email) return
+  if (!isCurrent() || !canSendCode.value) return
 
   loading.value = true
   try {
-    await sendEmailCode({ email: newEmail.value.trim() })
+    const sentTo = address.value
+    const response = await sendEmailCode({ email: newEmail.value.trim() })
+    if (!isCurrent() || address.value !== sentTo) return
+    if (response.data !== true) return void ElMessage.error(t('error.requestFailed'))
+    rejection.value = undefined
+    errors.code = ''
+    code.value = ''
     codeSent.value = true
     startCooldown()
-    ElMessage.success(t('changeEmail.codeSent'))
-  } catch (e: any) {
-    console.error('change-email send code error')
+  } catch {
+    // The API client presents request failures.
   } finally {
     loading.value = false
   }
 }
 
 async function handleChangeEmail() {
+  if (!isCurrent() || !canSubmit.value) return
   validateField('email')
   validateField('code')
   if (errors.email || errors.code) return
 
   loading.value = true
   try {
-    await changeEmailByCode({
+    const response = await changeEmailByCode({
       newEmail: newEmail.value.trim(),
       code: code.value.trim()
-    })
+    }, token)
+    if (!isCurrent()) return
+    if (response.data !== true) return void ElMessage.error(t('error.requestFailed'))
     success.value = true
-    ElMessage.success(t('changeEmail.success'))
-
-    setTimeout(() => {
-      if (redirectUri.value) {
-        window.location.href = redirectUri.value
-      }
-    }, 2000)
-  } catch (e: any) {
-    console.error('change-email submit error')
+    returnToAccount()
+  } catch (error: unknown) {
+    if (isCurrent()) rejection.value = changeEmailCodeError(error)
   } finally {
     loading.value = false
   }
@@ -216,12 +214,6 @@ async function handleChangeEmail() {
   padding-top: 40px;
 }
 
-@media (max-width: 600px) {
-  .change-email-page {
-    padding-top: 24px;
-  }
-}
-
 .change-email-logo {
   margin-bottom: 18px;
 }
@@ -234,8 +226,9 @@ async function handleChangeEmail() {
 }
 
 .change-email-card {
-  width: 420px;
-  max-width: calc(100vw - 40px);
+  box-sizing: border-box;
+  width: min(472px, calc(100vw - 32px));
+  max-width: 100%;
   background: #fff;
   border: 2px solid #e6e8ea;
   border-radius: 16px;
@@ -259,6 +252,7 @@ async function handleChangeEmail() {
 }
 
 .current-email-value {
+  overflow-wrap: anywhere;
   font-size: 1rem;
   color: #333;
   font-weight: 500;
@@ -278,6 +272,7 @@ async function handleChangeEmail() {
 }
 
 .form-input {
+  min-width: 0;
   padding: 12px 14px;
   border: 3px solid #d1d3d4;
   border-radius: 10px;
@@ -320,6 +315,12 @@ async function handleChangeEmail() {
   cursor: not-allowed;
 }
 
+.sent-notice {
+  margin: 0;
+  font-size: .9rem;
+  color: #126451;
+}
+
 .code-row {
   display: flex;
   gap: 10px;
@@ -328,6 +329,12 @@ async function handleChangeEmail() {
 
 .code-input {
   flex: 1;
+}
+
+@media (max-width: 420px) {
+  .change-email-card { padding: 18px; }
+  .code-row { flex-direction: column; align-items: stretch; }
+  .code-input { flex: 0 0 auto; }
 }
 
 .verify-btn {

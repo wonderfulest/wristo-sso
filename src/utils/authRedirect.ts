@@ -7,15 +7,18 @@ export function clearLocalAuthState() {
   localStorage.removeItem('userInfo')
 }
 
-export function redirectToAuthPage() {
+export async function redirectToAuthPage() {
   if (isRedirectingToAuth) {
     return
   }
   isRedirectingToAuth = true
 
-  clearLocalAuthState()
-
-  if (router.currentRoute.value.path !== '/auth') {
-    router.replace('/auth')
+  try {
+    clearLocalAuthState()
+    if (!router.currentRoute.value.path.endsWith('/auth')) {
+      await router.replace('/auth')
+    }
+  } finally {
+    isRedirectingToAuth = false
   }
 }

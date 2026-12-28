@@ -1,6 +1,6 @@
 <template>
-  <div class="lang-switcher" role="navigation" :aria-label="t('language.selector')">
-    <button class="current" type="button" :aria-expanded="isOpen" @click="isOpen = !isOpen">
+  <div class="lang-switcher" role="navigation" :aria-label="t('language.selector')" @keydown.esc="closeMenu">
+    <button ref="trigger" class="current" type="button" :aria-expanded="isOpen" @click="isOpen = !isOpen">
       <span>{{ getLanguageLabel(currentLocale) }}</span>
       <span class="chevron" :class="{ rotated: isOpen }" aria-hidden="true">v</span>
     </button>
@@ -30,6 +30,7 @@ const router = useRouter()
 const localeStore = useLocaleStore()
 const { t } = useI18n()
 const isOpen = ref(false)
+const trigger = ref<HTMLButtonElement>()
 const supportedLocales = SUPPORTED_LOCALES
 const languageLabels: Record<string, string> = {
   de: 'Deutsch',
@@ -42,10 +43,16 @@ const languageLabels: Record<string, string> = {
 
 const currentLocale = computed(() => localeStore.currentLocale)
 
+function closeMenu() {
+  if (!isOpen.value) return
+  isOpen.value = false
+  trigger.value?.focus({ preventScroll: true })
+}
+
 function switchLanguage(targetLang: string) {
   const locale = normalizeLocale(targetLang)
   localeStore.setLocale(locale)
-  isOpen.value = false
+  closeMenu()
 
   const nextPath = addLocaleToPath(route.path, locale)
   if (nextPath !== route.path) {
@@ -97,7 +104,7 @@ function getLanguageLabel(locale: string) {
 }
 
 .current {
-  min-height: 38px;
+  min-height: 44px;
   padding: 0 10px;
   border-radius: 999px;
   display: inline-flex;
@@ -126,7 +133,7 @@ function getLanguageLabel(locale: string) {
 
 .option {
   width: 100%;
-  min-height: 34px;
+  min-height: 44px;
   padding: 0 10px;
   border-radius: 8px;
   text-align: left;
@@ -139,8 +146,15 @@ function getLanguageLabel(locale: string) {
   background: rgba(15, 107, 104, 0.08);
 }
 
+.current:focus-visible,
+.option:focus-visible {
+  outline: 2px solid #0f6b68;
+  outline-offset: 2px;
+}
+
 @media (max-width: 600px) {
   .lang-switcher {
+    position: absolute;
     top: 10px;
     right: 12px;
   }

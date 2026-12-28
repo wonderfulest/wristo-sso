@@ -12,6 +12,7 @@
         <label class="reset-label" for="password">{{ t('reset.newPassword') }}</label>
         <input
           id="password"
+          :disabled="submitting"
           v-model="password"
           type="password"
           autocomplete="new-password"
@@ -24,6 +25,7 @@
         <label class="reset-label" for="confirmPassword">{{ t('reset.confirmPassword') }}</label>
         <input
           id="confirmPassword"
+          :disabled="submitting"
           v-model="confirmPassword"
           type="password"
           autocomplete="new-password"
@@ -45,11 +47,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
+import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { isChinaSso } from '@/config/region'
-import { recoveryContext } from '@/utils/passwordRecovery'
+import { clearRecoveryContext, recoveryContext } from '@/utils/passwordRecovery'
 import { verifyResetToken, resetPassword } from '@/api/auth'
 import BrandLogo from '@/components/BrandLogo.vue'
 import { useI18n } from '@/i18n'
@@ -57,11 +59,14 @@ import { useI18n } from '@/i18n'
 const router = useRouter()
 const route = useRoute()
 const { t } = useI18n()
-const context = recoveryContext(route.query.flow)
-const locale = route.params.lang || context.locale
-const prefix = typeof locale === 'string' ? `/${locale}` : ''
-const login = { path: `${prefix}/auth`, query: context.query }
-const forgot = { path: `${prefix}/forgot-password`, query: context.query }
+const flowId = route.query.flow
+const context = recoveryContext(flowId)
+const prefix = computed(() => {
+  const locale = route.params.lang || context.locale
+  return typeof locale === 'string' ? `/${locale}` : ''
+})
+const login = computed(() => ({ path: `${prefix.value}/auth`, query: context.query }))
+const forgot = computed(() => ({ path: `${prefix.value}/forgot-password`, query: context.query }))
 const useCnAccount = isChinaSso && !context.query.redirect_uri
 const loading = ref(true)
 const submitting = ref(false)
@@ -70,6 +75,13 @@ const password = ref('')
 const confirmPassword = ref('')
 const errors = reactive({ password: '', confirmPassword: '' })
 const token = typeof route.query.token === 'string' ? route.query.token : ''
+let disposed = false
+onUnmounted(() => { disposed = true })
+
+watch([password, confirmPassword], () => {
+  if (errors.password) validateField('password')
+  if (errors.confirmPassword) validateField('confirmPassword')
+})
 
 function validateField(field: string) {
   if (field === 'password') {
@@ -116,15 +128,26 @@ onMounted(() => {
 })
 
 const handleReset = async () => {
-  if (submitting.value || !validateAll()) return
+  if (disposed || loading.value || !tokenValid.value || submitting.value || !validateAll()) return
   submitting.value = true
   try {
-    await resetPassword(token, password.value)
+    const response = await resetPassword(token, password.value)
+    if (disposed) return
+    if (response.data !== true) {
+      ElMessage.error(t('error.requestFailed'))
+      await validateToken()
+      return
+    }
+    tokenValid.value = false
+    clearRecoveryContext(flowId)
     ElMessage.success(t('reset.success'))
     if (useCnAccount) window.location.replace('https://wristo.cn/account')
-    else await router.replace(login)
-  } catch {
-    // The API client displays request errors.
+    else await router.replace(login.value)
+  } catch (error: unknown) {
+    // The link can be consumed by another tab after initial validation.
+    if (!disposed && error && typeof error === 'object' && 'code' in error && typeof error.code === 'number') {
+      await validateToken()
+    }
   } finally {
     submitting.value = false
   }

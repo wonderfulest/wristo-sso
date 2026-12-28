@@ -6,10 +6,20 @@ export interface CnLoginContext {
   codeChallenge: string
 }
 export function parseCnLogin(query: Record<string, unknown>): CnLoginContext {
+  const invalid = '登录链接已失效，请返回中国站重新登录。'
+  if (typeof query.client !== 'string' || typeof query.redirect_uri !== 'string' ||
+      typeof query.state !== 'string' || typeof query.code_challenge !== 'string') {
+    throw new Error(invalid)
+  }
   const studio = query.client === 'studio'
   const dashboard = query.client === 'dashboard'
-  const redirectUri = String(query.redirect_uri || '')
-  const url = new URL(redirectUri)
+  const redirectUri = query.redirect_uri
+  let url: URL
+  try {
+    url = new URL(redirectUri)
+  } catch {
+    throw new Error(invalid)
+  }
   const local =
     ['localhost', '127.0.0.1'].includes(url.hostname) &&
     url.protocol === 'http:' &&
@@ -25,18 +35,18 @@ export function parseCnLogin(query: Record<string, unknown>): CnLoginContext {
     url.hash ||
     url.username ||
     url.password ||
-    !['cn', 'studio', 'dashboard'].includes(String(query.client)) ||
-    !/^[a-f0-9]{64}$/.test(String(query.state)) ||
-    !/^[A-Za-z0-9_-]{43}$/.test(String(query.code_challenge)) ||
+    !['cn', 'studio', 'dashboard'].includes(query.client) ||
+    !/^[a-f0-9]{64}$/.test(query.state) ||
+    !/^[A-Za-z0-9_-]{43}$/.test(query.code_challenge) ||
     query.code_challenge_method !== 'S256'
   ) {
-    throw new Error('登录链接已失效，请返回中国站重新登录。')
+    throw new Error(invalid)
   }
   return {
     clientId: dashboard ? 'dashboard' : studio ? 'studio' : 'cn',
     redirectUri,
-    state: String(query.state),
-    codeChallenge: String(query.code_challenge),
+    state: query.state,
+    codeChallenge: query.code_challenge,
   }
 }
 export function randomVerifier() {

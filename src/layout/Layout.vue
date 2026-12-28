@@ -1,8 +1,8 @@
 <template>
   <div class="global-layout">
     <LanguageSwitcher v-if="!isChinaSso" />
-    <main class="main-content">
-      <router-view />
+    <main class="main-content" :class="{ 'account-content': !isChinaSso && accountFormKey }">
+      <router-view :key="pageKey" />
     </main>
     <footer class="footer">
       <div class="footer-main desktop-layout">
@@ -11,8 +11,8 @@
           <span>© Wristo 2026</span>
         </div>
         <nav class="footer-nav" aria-label="Footer links">
-          <a :href="isChinaSso ? 'https://wristo.cn/legal' : '#'">{{ t('footer.terms') }}</a>
-          <a :href="isChinaSso ? 'https://wristo.cn/legal' : '#'">{{ t('footer.privacy') }}</a>
+          <a :href="policyUrl('/terms-and-conditions')" target="_blank" rel="noopener noreferrer">{{ t('footer.terms') }}</a>
+          <a :href="policyUrl('/privacy-policy')" target="_blank" rel="noopener noreferrer">{{ t('footer.privacy') }}</a>
         </nav>
         <div class="footer-note">
           {{ t('footer.disclaimer') }}
@@ -23,11 +23,23 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
+import { useRoute } from 'vue-router'
 import { isChinaSso } from '@/config/region'
 import LanguageSwitcher from '@/components/LanguageSwitcher.vue'
+import { accountFormIdentity } from '@/utils/useAccountSession'
 import { useI18n } from '@/i18n'
+import { addLocaleToPath, useLocaleStore } from '@/store/locale'
 
 const { t } = useI18n()
+const locale = useLocaleStore()
+const route = useRoute()
+const accountFormKey = computed(() => accountFormIdentity(route))
+const pageKey = computed(() => accountFormKey.value ??
+  (/\/(?:auth|wechat\/callback)\/?$/.test(route.path) ? JSON.stringify(route.query) : undefined))
+function policyUrl(path: string) {
+  return isChinaSso ? 'https://wristo.cn/legal' : 'https://www.wristo.io' + addLocaleToPath(path, locale.currentLocale)
+}
 </script>
 
 <style lang="scss" scoped>
@@ -212,6 +224,10 @@ const { t } = useI18n()
 @media (max-width: 600px) {
   .main-content {
     padding-top: 8px;
+  }
+
+  .account-content {
+    padding-top: 48px;
   }
 
   .footer {

@@ -30,8 +30,12 @@ export async function cnRequest<T>(
         : token ? { Authorization: `Bearer ${token}` } : undefined,
     })
     const result = response.data
+    if (!result || typeof result !== 'object') throw new Error('服务响应异常，请稍后重试。')
     if (result.code !== 0 && result.code !== 200)
       throw new Error(message(result.msg))
+    if (path === '/sso/login' && (typeof result.data !== 'string' || !result.data.trim())) {
+      throw new Error('登录失败，请重试。')
+    }
     // Foreground authentication completions also cover cookie-only social SSO.
     const authenticated = path === '/sso/login' ||
       (/^\/auth\/(wechat|xiaohongshu)\/redeem$/.test(path) && result.data?.requiresEmail === false)
@@ -57,18 +61,20 @@ export async function emailSignIn(
   context: CnLoginContext,
   email: string,
   code: string,
+  signal?: AbortSignal,
 ) {
   const login = await cnRequest<{ token: string }>('/auth/email/verify-code', {
     email,
     code,
   }, undefined, context.clientId || 'cn')
-  return authorizeEmailSession(context, login.token)
+  return authorizeEmailSession(context, login?.token, signal)
 }
-export async function passwordSignIn(context: CnLoginContext, email: string, password: string) {
+export async function passwordSignIn(context: CnLoginContext, email: string, password: string, signal?: AbortSignal) {
   const login = await cnRequest<{ token: string }>('/public/auth/login/email', { email, password })
-  return authorizeEmailSession(context, login.token)
+  return authorizeEmailSession(context, login?.token, signal)
 }
-function authorizeEmailSession(context: CnLoginContext, token: string) {
+function authorizeEmailSession(context: CnLoginContext, token: string, signal?: AbortSignal) {
+  if (signal?.aborted) throw new Error('登录已取消。')
   if (!token || typeof token !== 'string' || !token.trim()) throw new Error('登录失败，请重试。')
   return cnRequest<string>(
     '/sso/login',

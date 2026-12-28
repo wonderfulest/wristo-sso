@@ -13,10 +13,12 @@
         required
         :placeholder="t('forgot.emailPlaceholder')"
         :disabled="loading"
-        @input="sent = false"
+        :aria-invalid="!!errors.email"
+        :aria-describedby="errors.email ? 'email-error' : undefined"
+        @input="onEmailInput"
         @blur="validateField('email')"
       />
-      <div v-if="errors.email" class="input-error">{{ errors.email }}</div>
+      <div v-if="errors.email" id="email-error" class="input-error" role="alert">{{ errors.email }}</div>
       <button class="forgot-btn" type="submit" :disabled="loading || sent">{{ t('forgot.sendResetEmail') }}</button>
       <p v-if="sent" role="status">{{ t('forgot.resetSent') }}</p>
       <div class="register-tip">
@@ -29,8 +31,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive } from 'vue'
+import { computed, ref, reactive, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import { isEmailAddress } from '@/utils/emailAddress'
 import { isChinaSso } from '@/config/region'
 import { randomVerifier } from '@/utils/cnLogin'
 import { recoveryLoginQuery, recoveryRoute, saveRecoveryContext } from '@/utils/passwordRecovery'
@@ -39,18 +43,25 @@ import BrandLogo from '@/components/BrandLogo.vue'
 import { useI18n } from '@/i18n'
 
 const route = useRoute()
-const login = recoveryRoute(route, '/auth', recoveryLoginQuery(route.query))
+const login = computed(() => recoveryRoute(route, '/auth', recoveryLoginQuery(route.query)))
 const loading = ref(false)
 const sent = ref(false)
 const { t } = useI18n()
 const email = ref('')
 const errors = reactive({ email: '' })
+let disposed = false
+onUnmounted(() => { disposed = true })
+
+function onEmailInput() {
+  sent.value = false
+  errors.email = ''
+}
 
 function validateField(field: string) {
   if (field === 'email') {
     if (!email.value.trim()) {
       errors.email = t('validation.emailRequired')
-    } else if (!/^\S+@\S+\.\S+$/.test(email.value)) {
+    } else if (!isEmailAddress(email.value)) {
       errors.email = t('validation.emailInvalid')
     } else {
       errors.email = ''
@@ -64,15 +75,18 @@ function validateAll() {
 }
 
 const handleForgot = async () => {
-  if (loading.value || sent.value || !validateAll()) return
+  if (disposed || loading.value || sent.value || !validateAll()) return
   loading.value = true
-  const flowId = randomVerifier()
+  let flowId = ''
   try {
-    await requestResetPassword(email.value.trim(), flowId)
+    flowId = randomVerifier()
+    const response = await requestResetPassword(email.value.trim(), flowId)
+    if (disposed) return
+    if (response.data !== true) return void ElMessage.error(t('error.requestFailed'))
     saveRecoveryContext(flowId, route)
     sent.value = true
   } catch {
-    // The API client displays request errors.
+    if (!flowId && !disposed) ElMessage.error(t('error.requestFailed'))
   } finally {
     loading.value = false
   }

@@ -1,10 +1,6 @@
 import { isChinaSso } from '@/config/region'
 import instance from '@/config/axios'
-import type { ApiResponse, LoginVO, EmailSendCodeDTO, EmailVerifyCodeDTO } from '@/types/api'
-
-export interface GoogleLoginDTO {
-  credential: string
-}
+import type { ApiResponse, LoginVO, EmailSendCodeDTO, EmailVerifyCodeDTO, GoogleLoginDTO } from '@/types/api'
 
 export interface SsoSessionData {
   authenticated: boolean
@@ -48,8 +44,8 @@ export const googleOAuthCodeLogin = (code: string, redirectUri: string): Promise
   return instance.get('/auth/google/callback', { params: { code, redirectUri } })
 }
 
-export const logout = async (): Promise<ApiResponse<string>> => {
-  return instance.post('/auth/logout')
+export const logout = async (token: string): Promise<ApiResponse<string>> => {
+  return instance.post('/auth/logout', undefined, { headers: { Authorization: token ? `Bearer ${token}` : null } })
 }
 
 export interface ChangeEmailByCodeDTO {
@@ -57,8 +53,8 @@ export interface ChangeEmailByCodeDTO {
   code: string
 }
 
-export const changeEmailByCode = (dto: ChangeEmailByCodeDTO): Promise<ApiResponse<boolean>> => {
-  return instance.post('/users/change-email', dto)
+export const changeEmailByCode = (dto: ChangeEmailByCodeDTO, token: string): Promise<ApiResponse<boolean>> => {
+  return instance.post('/users/change-email', dto, { headers: { Authorization: `Bearer ${token}` } })
 }
 
 export interface ResetPasswordByCodeDTO {
@@ -67,8 +63,8 @@ export interface ResetPasswordByCodeDTO {
   newPassword: string
 }
 
-export const resetPasswordByCode = (dto: ResetPasswordByCodeDTO): Promise<ApiResponse<boolean>> => {
-  return instance.post('/users/reset-password', dto)
+export const resetPasswordByCode = (dto: ResetPasswordByCodeDTO, token: string): Promise<ApiResponse<boolean>> => {
+  return instance.post('/users/reset-password', dto, { headers: { Authorization: `Bearer ${token}` } })
 }
 
 // Legacy password reset flow (kept for compatibility with existing pages)

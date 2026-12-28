@@ -12,7 +12,7 @@ export function installUserActivity() {
   const report = async () => {
     if (document.visibilityState !== 'visible') return
     const id = identity()
-    if (!id) return
+    if (!id || !token() || token() !== localStorage.getItem('token')) return
     const key = String(id)
     const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
     const storageKey = `wristo.activity.sso.${key}`

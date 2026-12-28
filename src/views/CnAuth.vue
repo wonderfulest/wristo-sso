@@ -4,7 +4,7 @@
       ><img src="/wristo-mark.svg" alt="" />Wristo</a
     >
     <p class="eyebrow">{{ isDashboard ? 'Wristo Dashboard' : isStudio ? 'Wristo Studio' : '中国站' }}</p>
-    <h1>{{ binding ? '关联你的 Wristo 账号' : '登录 Wristo' }}</h1>
+    <h1>{{ binding ? '关联你的 Wristo 账号' : isSignup ? '注册 Wristo 账号' : '登录 Wristo' }}</h1>
     <p class="intro">
       {{
         binding
@@ -109,7 +109,9 @@
 </template>
 <script setup lang="ts">
 import { forgotPasswordRoute } from '@/utils/passwordRecovery'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { isEmailAddress, normalizedEmail } from '@/utils/emailAddress'
+import { useEmailCooldown } from '@/utils/useEmailCooldown'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { cnRequest, emailSignIn, passwordSignIn, type SocialSignInResult } from '@/api/cnAuth'
 import XiaohongshuLogin from '@/components/XiaohongshuLogin.vue'
@@ -123,10 +125,16 @@ import {
 
 const route = useRoute()
 const context = ref<CnLoginContext | null>(null)
+const lifetime = new AbortController()
+onUnmounted(() => {
+  lifetime.abort()
+  context.value = null
+})
 const isStudio = computed(() => context.value?.clientId === 'studio' || route.query.client === 'studio')
 const isDashboard = computed(() => context.value?.clientId === 'dashboard' || route.query.client === 'dashboard')
 const homeUrl = computed(() => isDashboard.value ? (context.value ? new URL(context.value.redirectUri).origin : 'https://dashboard.wristo.cn') : isStudio.value ? (context.value ? new URL(context.value.redirectUri).origin : 'https://studio.wristo.cn') : 'https://wristo.cn/account')
-const loginMode = ref<'password' | 'code'>('password')
+const loginMode = ref<'password' | 'code'>(route.query.mode === 'signup' ? 'code' : 'password')
+const isSignup = computed(() => route.query.mode === 'signup' && loginMode.value === 'code')
 const password = ref('')
 const email = ref(''),
   code = ref(''),
@@ -134,16 +142,22 @@ const email = ref(''),
   notice = ref('')
 const busy = ref(false),
   fatal = ref(false),
-  binding = ref(false),
-  cooldown = ref(0)
+  binding = ref(false)
+const { sendCooldown: cooldown, startCooldown } = useEmailCooldown()
 const inWechat = /MicroMessenger/i.test(navigator.userAgent)
 const wechatAvailable = ref(false)
 const showXiaohongshuLogin = false
 const xiaohongshuAvailable = ref(false), xhsActive = ref(false)
 const bindingProvider = ref<'wechat' | 'xiaohongshu'>('wechat')
 const providerName = computed(() => bindingProvider.value === 'xiaohongshu' ? '小红书' : '微信')
-const validEmail = computed(() => /^\S+@\S+\.\S+$/.test(email.value.trim()))
+const validEmail = computed(() => isEmailAddress(email.value))
 const canSubmit = computed(() => validEmail.value && (!binding.value && loginMode.value === 'password' ? Boolean(password.value) : /^\d{6}$/.test(code.value)))
+watch(() => normalizedEmail(email.value), () => {
+  // Changing the address invalidates the challenge, not the resend limit.
+  code.value = ''
+  notice.value = ''
+  error.value = ''
+})
 function switchMode() {
   if (busy.value) return
   loginMode.value = loginMode.value === 'password' ? 'code' : 'password'
@@ -152,50 +166,61 @@ function switchMode() {
   error.value = ''
   notice.value = ''
 }
-let timer: ReturnType<typeof setInterval> | undefined
 let ticket = '',
   verifier = ''
 const ATTEMPT_KEY = 'wristo:cn:wechat-attempt'
 function fail(e: unknown) {
+  if (lifetime.signal.aborted) return
   error.value = e instanceof Error ? e.message : '操作失败，请重试'
 }
-onUnmounted(() => clearInterval(timer))
 onMounted(async () => {
   busy.value = true
   try {
     if (route.path.endsWith('/wechat/callback')) {
-      const saved = JSON.parse(sessionStorage.getItem(ATTEMPT_KEY) || 'null')
+      const attempt = sessionStorage.getItem(ATTEMPT_KEY)
       sessionStorage.removeItem(ATTEMPT_KEY)
-      window.history.replaceState(null, '', window.location.pathname)
+      window.history.replaceState(window.history.state, '', window.location.pathname)
+      let saved
+      try {
+        saved = JSON.parse(attempt || 'null')
+      } catch {
+        throw new Error('登录已失效，请返回后重新登录。')
+      }
       if (
         !saved ||
+        !Number.isFinite(saved.createdAt) || saved.createdAt > Date.now() ||
         Date.now() - saved.createdAt > 600000 ||
+        !saved.context || typeof saved.verifier !== 'string' || !saved.verifier ||
+        typeof saved.state !== 'string' || !saved.state ||
         saved.state !== route.query.state
       )
         throw new Error('登录已失效，请返回后重新登录。')
-      context.value = saved.context
+      context.value = parseCnLogin({
+        client: saved.context.clientId || 'cn',
+        redirect_uri: saved.context.redirectUri,
+        state: saved.context.state,
+        code_challenge: saved.context.codeChallenge,
+        code_challenge_method: 'S256',
+      })
       verifier = saved.verifier
       if (route.query.error || typeof route.query.ticket !== 'string')
         throw new Error('微信授权未完成，请返回后重新登录。')
       ticket = route.query.ticket
       const result = await redeem()
+      if (lifetime.signal.aborted) return
       binding.value = result.requiresEmail
       if (!result.requiresEmail) completeSocialSignIn(result)
     } else {
       context.value = parseCnLogin(route.query)
-      const [capabilities, xhsCapabilities] = await Promise.all([cnRequest<{
-        website: boolean
-        officialAccount: boolean
-      }>('/auth/wechat/capabilities').catch(() => ({ website: false, officialAccount: false })),
-      cnRequest<{ website: boolean }>('/auth/xiaohongshu/capabilities').catch(() => ({ website: false }))])
-      xiaohongshuAvailable.value = (context.value.clientId || 'cn') === 'cn' && xhsCapabilities.website
-      wechatAvailable.value = inWechat
-        ? capabilities.officialAccount
-        : capabilities.website
-      // Restore a first-party SSO session when possible; CN's callback still requires its own PKCE proof.
-      const session = await cnRequest<{ authenticated: boolean }>(
-        '/sso/session',
-      ).catch(() => null)
+      const showXhs = showXiaohongshuLogin && context.value.clientId === 'cn'
+      const [capabilities, xhsCapabilities, session] = await Promise.all([
+        cnRequest<{ website: boolean; officialAccount: boolean }>('/auth/wechat/capabilities').catch(() => null),
+        showXhs ? cnRequest<{ website: boolean }>('/auth/xiaohongshu/capabilities').catch(() => null) : null,
+        route.query.force_login === '1' ? null : cnRequest<{ authenticated: boolean }>('/sso/session').catch(() => null),
+      ])
+      if (lifetime.signal.aborted) return
+      xiaohongshuAvailable.value = !!xhsCapabilities?.website
+      wechatAvailable.value = inWechat ? !!capabilities?.officialAccount : !!capabilities?.website
       if (session?.authenticated) {
         const ctx = context.value
         const code = await cnRequest<string>('/sso/login', {
@@ -203,7 +228,7 @@ onMounted(async () => {
           redirectUri: ctx.redirectUri,
           codeChallenge: ctx.codeChallenge,
         })
-        finishCnLogin(ctx, code)
+        if (!lifetime.signal.aborted) finishCnLogin(ctx, code)
       }
     }
   } catch (e) {
@@ -214,18 +239,18 @@ onMounted(async () => {
   }
 })
 async function sendCode() {
-  if (busy.value || cooldown.value > 0 || !validEmail.value) return
+  if (busy.value || xhsActive.value || cooldown.value > 0 || !validEmail.value || !context.value) return
   busy.value = true
   error.value = ''
   notice.value = ''
   try {
-    await cnRequest('/auth/email/send-code', { email: email.value.trim() })
+    const address = email.value.trim()
+    const sent = await cnRequest<boolean>('/auth/email/send-code', { email: address })
+    if (lifetime.signal.aborted || address !== email.value.trim()) return
+    if (sent !== true) throw new Error('验证码发送失败，请重试。')
+    code.value = ''
     notice.value = '验证码已发送，请查收邮箱。'
-    cooldown.value = 60
-    clearInterval(timer)
-    timer = setInterval(() => {
-      if (--cooldown.value <= 0) clearInterval(timer)
-    }, 1000)
+    startCooldown()
   } catch (e) {
     fail(e)
   } finally {
@@ -233,7 +258,7 @@ async function sendCode() {
   }
 }
 async function startWechat() {
-  if (!context.value) return
+  if (!context.value || busy.value) return
   busy.value = true
   error.value = ''
   try {
@@ -259,7 +284,7 @@ async function startWechat() {
         codeChallenge: context.value.codeChallenge,
       },
     )
-    window.location.assign(result.authorizationUrl)
+    if (context.value) window.location.assign(result.authorizationUrl)
   } catch (e) {
     fail(e)
     busy.value = false
@@ -275,6 +300,7 @@ async function redeem(withEmail = false) {
   })
 }
 async function onXiaohongshuAuthorized(credentials: { attemptId: string; verifier: string }) {
+  if (!context.value || busy.value) return
   busy.value = true
   error.value = ''
   bindingProvider.value = 'xiaohongshu'
@@ -282,6 +308,7 @@ async function onXiaohongshuAuthorized(credentials: { attemptId: string; verifie
   verifier = credentials.verifier
   try {
     const result = await redeem()
+    if (lifetime.signal.aborted) return
     binding.value = result.requiresEmail
     if (!result.requiresEmail) completeSocialSignIn(result)
   } catch (e) {
@@ -297,7 +324,7 @@ function completeSocialSignIn(result: SocialSignInResult) {
     !context.value ||
     result.redirectUri !== context.value.redirectUri ||
     result.state !== context.value.state ||
-    !result.code
+    typeof result.code !== 'string' || !result.code.trim()
   )
     throw new Error('登录回调不匹配，请重新登录。')
   finishCnLogin(context.value, result.code)
@@ -308,13 +335,13 @@ async function submit() {
   error.value = ''
   try {
     if (binding.value) completeSocialSignIn(await redeem(true))
-    else
-      finishCnLogin(
-        context.value,
-        loginMode.value === 'password'
-          ? await passwordSignIn(context.value, email.value.trim(), password.value)
-          : await emailSignIn(context.value, email.value.trim(), code.value),
-      )
+    else {
+      const ctx = context.value
+      const issuedCode = loginMode.value === 'password'
+        ? await passwordSignIn(ctx, email.value.trim(), password.value, lifetime.signal)
+        : await emailSignIn(ctx, email.value.trim(), code.value, lifetime.signal)
+      if (!lifetime.signal.aborted) finishCnLogin(ctx, issuedCode)
+    }
   } catch (e) {
     fail(e)
     busy.value = false
