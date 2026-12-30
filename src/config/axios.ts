@@ -21,7 +21,9 @@ instance.interceptors.request.use(config => {
   config.headers['X-Registration-Source'] = registrationSource(window.location.search)
   const anonymous = config.url?.startsWith('/public/auth/') ||
     ['/auth/email/send-code', '/auth/email/verify-code', '/auth/apple/login', '/auth/google/login', '/auth/google/callback'].includes(config.url || '')
-  const token = anonymous ? null : localStorage.getItem('token')
+  // Automatic SSO uses the shared HttpOnly cookie. Manual login supplies its own fresh bearer.
+  const cookieSession = config.url === '/sso/session' || config.url === '/sso/login'
+  const token = anonymous || cookieSession ? null : localStorage.getItem('token')
   if (token && !config.headers.has('Authorization')) {
     config.headers.Authorization = `Bearer ${token}`
   }
