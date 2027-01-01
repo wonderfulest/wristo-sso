@@ -8,7 +8,7 @@
     <p class="intro">
       {{
         binding
-          ? `验证邮箱后，${providerName}和邮箱都可以登录同一个账号。已有账号请填写原邮箱。`
+          ? `验证邮箱后，微信和邮箱都可以登录同一个账号。已有账号请填写原邮箱。`
           : isDashboard ? '登录管理员账号，管理国内站设计与打包任务。' : isStudio ? '登录后即可上传你的表盘设计。' : '一个账号，管理你的表盘与会员。'
       }}
     </p>
@@ -18,24 +18,15 @@
         <template v-if="!binding">
           <button
             class="wechat"
-            :disabled="busy || xhsActive || !wechatAvailable"
+            :disabled="busy || !wechatAvailable"
             @click="startWechat"
           >
             {{ inWechat ? '微信授权登录' : '微信扫码登录' }}
           </button>
           <p v-if="!wechatAvailable" class="hint">微信登录暂未开通，请使用邮箱登录</p>
-          <!-- 暂时隐藏小红书登录入口，保留登录实现。 -->
-          <XiaohongshuLogin
-            v-if="showXiaohongshuLogin && !isStudio && !isDashboard"
-            :context="context"
-            :available="xiaohongshuAvailable"
-            :disabled="busy"
-            @active="xhsActive = $event"
-            @authorized="onXiaohongshuAuthorized"
-          />
-          <div v-if="!xhsActive" class="divider">或</div>
+          <div class="divider">或</div>
         </template>
-        <form v-if="!xhsActive" @submit.prevent="submit">
+        <form @submit.prevent="submit">
           <div v-if="!binding" class="method-copy">
             <h2>{{ loginMode === 'password' ? '使用密码登录' : '使用邮箱验证码登录' }}</h2>
             <p>{{ loginMode === 'password' ? '仅适用于已经设置过 Wristo 密码的用户。' : '未注册的邮箱验证后将自动创建账号。' }}</p>
@@ -47,7 +38,7 @@
             type="email"
             autocomplete="username"
             required
-            :disabled="busy || xhsActive"
+            :disabled="busy"
             placeholder="你的邮箱地址"
           />
           <template v-if="!binding && loginMode === 'password'">
@@ -66,13 +57,13 @@
                 pattern="[0-9]{6}"
                 maxlength="6"
                 required
-                :disabled="busy || xhsActive"
+                :disabled="busy"
                 placeholder="6 位验证码"
               />
               <button
                 class="secondary"
                 type="button"
-                :disabled="busy || xhsActive || cooldown > 0 || !validEmail"
+                :disabled="busy || cooldown > 0 || !validEmail"
                 @click="sendCode"
               >
                 {{ cooldown ? `${cooldown} 秒后重发` : '发送验证码' }}
@@ -82,14 +73,14 @@
           </template>
           <button
             class="primary"
-            :disabled="busy || xhsActive || !canSubmit"
+            :disabled="busy || !canSubmit"
           >
             {{
-              busy ? '正在处理…' : binding ? `验证并绑定${providerName}` : '继续'
+              busy ? '正在处理…' : binding ? `验证并绑定微信` : '继续'
             }}
           </button>
         </form>
-        <button v-if="!binding && !xhsActive" class="mode-switch" type="button" :disabled="busy" @click="switchMode">
+        <button v-if="!binding" class="mode-switch" type="button" :disabled="busy" @click="switchMode">
           {{ loginMode === 'password' ? '改用邮箱验证码登录' : '改用密码登录' }}
         </button>
         <p v-if="binding" class="hint">已有会员和购买记录仍保留在原账号。</p>
@@ -114,7 +105,6 @@ import { useEmailCooldown } from '@/utils/useEmailCooldown'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { cnRequest, emailSignIn, passwordSignIn, type SocialSignInResult } from '@/api/cnAuth'
-import XiaohongshuLogin from '@/components/XiaohongshuLogin.vue'
 import {
   challenge,
   finishCnLogin,
@@ -146,10 +136,6 @@ const busy = ref(false),
 const { sendCooldown: cooldown, startCooldown } = useEmailCooldown()
 const inWechat = /MicroMessenger/i.test(navigator.userAgent)
 const wechatAvailable = ref(false)
-const showXiaohongshuLogin = false
-const xiaohongshuAvailable = ref(false), xhsActive = ref(false)
-const bindingProvider = ref<'wechat' | 'xiaohongshu'>('wechat')
-const providerName = computed(() => bindingProvider.value === 'xiaohongshu' ? '小红书' : '微信')
 const validEmail = computed(() => isEmailAddress(email.value))
 const canSubmit = computed(() => validEmail.value && (!binding.value && loginMode.value === 'password' ? Boolean(password.value) : /^\d{6}$/.test(code.value)))
 watch(() => normalizedEmail(email.value), () => {
@@ -212,14 +198,11 @@ onMounted(async () => {
       if (!result.requiresEmail) completeSocialSignIn(result)
     } else {
       context.value = parseCnLogin(route.query)
-      const showXhs = showXiaohongshuLogin && context.value.clientId === 'cn'
-      const [capabilities, xhsCapabilities, session] = await Promise.all([
+      const [capabilities, session] = await Promise.all([
         cnRequest<{ website: boolean; officialAccount: boolean }>('/auth/wechat/capabilities').catch(() => null),
-        showXhs ? cnRequest<{ website: boolean }>('/auth/xiaohongshu/capabilities').catch(() => null) : null,
         route.query.force_login === '1' ? null : cnRequest<{ authenticated: boolean }>('/sso/session').catch(() => null),
       ])
       if (lifetime.signal.aborted) return
-      xiaohongshuAvailable.value = !!xhsCapabilities?.website
       wechatAvailable.value = inWechat ? !!capabilities?.officialAccount : !!capabilities?.website
       if (session?.authenticated) {
         const ctx = context.value
@@ -239,7 +222,7 @@ onMounted(async () => {
   }
 })
 async function sendCode() {
-  if (busy.value || xhsActive.value || cooldown.value > 0 || !validEmail.value || !context.value) return
+  if (busy.value || cooldown.value > 0 || !validEmail.value || !context.value) return
   busy.value = true
   error.value = ''
   notice.value = ''
@@ -291,33 +274,13 @@ async function startWechat() {
   }
 }
 async function redeem(withEmail = false) {
-  return cnRequest<SocialSignInResult>(`/auth/${bindingProvider.value}/redeem`, {
-    ...(bindingProvider.value === 'xiaohongshu' ? { attemptId: ticket } : { ticket }),
+  return cnRequest<SocialSignInResult>(`/auth/wechat/redeem`, {
+    ticket,
     verifier,
     ...(withEmail
       ? { email: { email: email.value.trim(), code: code.value } }
       : {}),
   })
-}
-async function onXiaohongshuAuthorized(credentials: { attemptId: string; verifier: string }) {
-  if (!context.value || busy.value) return
-  busy.value = true
-  error.value = ''
-  bindingProvider.value = 'xiaohongshu'
-  ticket = credentials.attemptId
-  verifier = credentials.verifier
-  try {
-    const result = await redeem()
-    if (lifetime.signal.aborted) return
-    binding.value = result.requiresEmail
-    if (!result.requiresEmail) completeSocialSignIn(result)
-  } catch (e) {
-    fail(e)
-    fatal.value = true
-  } finally {
-    xhsActive.value = false
-    busy.value = false
-  }
 }
 function completeSocialSignIn(result: SocialSignInResult) {
   if (
@@ -445,7 +408,6 @@ button:disabled {
 .wechat {
   background: #168445;
 }
-.wechat + :deep(.xhs-login) { margin-top: 12px; }
 .primary {
   margin-top: 10px;
 }

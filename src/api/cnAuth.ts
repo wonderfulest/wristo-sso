@@ -38,7 +38,7 @@ export async function cnRequest<T>(
     }
     // Foreground authentication completions also cover cookie-only social SSO.
     const authenticated = path === '/sso/login' ||
-      (/^\/auth\/(wechat|xiaohongshu)\/redeem$/.test(path) && result.data?.requiresEmail === false)
+      (/^\/auth\/wechat\/redeem$/.test(path) && result.data?.requiresEmail === false)
     if (authenticated && document.visibilityState === 'visible') {
       try {
         await http.post('/user-activity', { platform: 'sso' }, {
